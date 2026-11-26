@@ -1,0 +1,617 @@
+import math
+import heapq
+import tkinter as tk
+from tkinter import messagebox
+
+import numpy as np
+import matplotlib
+matplotlib.use("TkAgg")
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+
+DT = 0.03
+PAS_MANUEL = 0.5
+ANGLE_MANUEL = 15
+POLICE = ("Arial", 12)
+
+
+class Obstacle:
+    def __init__(self, identifiant, x, y, z, rayon):
+        self.identifiant = identifiant
+        self.x = x
+        self.y = y
+        self.z = z
+        self.rayon = rayon
+
+    def detecter_collision(self, point, marge=0):
+        d = math.dist((self.x, self.y, self.z), point)
+        return d <= self.rayon + marge
+
+
+class Environnement:
+    def __init__(self, longueur=100, largeur=100, hauteur=100):
+        self.dimensions = (longueur, largeur, hauteur)
+        self.obstacles = []
+        self.dernier_id = 0
+
+    def ajouter_obstacle(self, x, y, z, rayon):
+        self.dernier_id += 1
+        obstacle = Obstacle(self.dernier_id, x, y, z, rayon)
+        self.obstacles.append(obstacle)
+        return obstacle
+
+    def supprimer_obstacle(self, identifiant):
+        for obstacle in self.obstacles:
+            if obstacle.identifiant == identifiant:
+                self.obstacles.remove(obstacle)
+                return True
+        return False
+
+    def est_dans_limites(self, point):
+        for i in range(3):
+            if point[i] < 0 or point[i] > self.dimensions[i]:
+                return False
+        return True
+
+    def verifier_collision(self, point, marge=0):
+        if not self.est_dans_limites(point):
+            return True
+        for obstacle in self.obstacles:
+            if obstacle.detecter_collision(point, marge):
+                return True
+        return False
+
+    def obstacles_sur_trajet(self, depart, arrivee):
+        trouves = []
+        nb_points = int(math.dist(depart, arrivee) / 0.2) + 1
+        for i in range(nb_points + 1):
+            t = i / nb_points
+            x = depart[0] + (arrivee[0] - depart[0]) * t
+            y = depart[1] + (arrivee[1] - depart[1]) * t
+            z = depart[2] + (arrivee[2] - depart[2]) * t
+            for obstacle in self.obstacles:
+                if obstacle.detecter_collision((x, y, z)) and obstacle not in trouves:
+                    trouves.append(obstacle)
+        return trouves
+
+
+class Historique:
+    def __init__(self):
+        self.positions = []
+
+    def enregistrer_position(self, position):
+        self.positions.append(position)
+
+    def afficher_parcours(self):
+        lignes = []
+        for i in range(len(self.positions)):
+            p = self.positions[i]
+            lignes.append("%d : (%.2f, %.2f, %.2f)" % (i, p[0], p[1], p[2]))
+        return lignes
+
+    def calculer_distance(self):
+        total = 0
+        for i in range(len(self.positions) - 1):
+            total = total + math.dist(self.positions[i], self.positions[i + 1])
+        return total
+
+    def effacer(self, position):
+        self.positions = [position]
+
+
+class Robot:
+    def __init__(self, environnement, position=(0, 0, 0)):
+        self.environnement = environnement
+        self.position = position
+        self.position_initiale = position
+        self.vitesse = 20
+        self.direction = 0
+        self.urgence = False
+
+    def deplacer(self, dx, dy, dz):
+        if self.urgence:
+            return False
+        nouvelle = (self.position[0] + dx, self.position[1] + dy, self.position[2] + dz)
+        if self.environnement.verifier_collision(nouvelle):
+            return False
+        self.position = nouvelle
+        return True
+
+    def avancer(self, distance):
+        angle = math.radians(self.direction)
+        return self.deplacer(distance * math.cos(angle), distance * math.sin(angle), 0)
+
+    def reculer(self, distance):
+        return self.avancer(-distance)
+
+    def monter(self, distance):
+        return self.deplacer(0, 0, distance)
+
+    def descendre(self, distance):
+        return self.deplacer(0, 0, -distance)
+
+    def tourner(self, angle):
+        self.direction = (self.direction + angle) % 360
+
+    def arreter(self):
+        self.urgence = True
+
+    def reinitialiser(self):
+        self.position = self.position_initiale
+        self.direction = 0
+        self.urgence = False
+
+
+class ControleurRobot:
+    def __init__(self, robot, environnement, historique):
+        self.robot = robot
+        self.env = environnement
+        self.historique = historique
+        self.destination = None
+        self.mode = "simple"
+        self.chemin = []
+        self.indice = 0
+        self.etat = "arrêt"
+        self.nb_pas = 0
+        self.obstacles_detectes = []
+
+    def definir_destination(self, destination):
+        if self.env.verifier_collision(destination):
+            return False
+        self.destination = destination
+        self.etat = "arrêt"
+        return True
+
+    def lancer(self):
+        self.nb_pas = 0
+        self.obstacles_detectes = self.env.obstacles_sur_trajet(self.robot.position, self.destination)
+        self.chemin = self.calculer_trajectoire()
+        self.indice = 0
+        if len(self.chemin) > 0:
+            self.etat = "en_cours"
+        else:
+            self.etat = "bloqué"
+
+    def calculer_trajectoire(self):
+        if self.mode == "astar":
+            return self.astar(self.robot.position, self.destination)
+        return [self.destination]
+
+    def vers_cellule(self, point):
+        cellule = []
+        for i in range(3):
+            valeur = round(point[i])
+            valeur = max(0, min(int(self.env.dimensions[i]), valeur))
+            cellule.append(valeur)
+        return tuple(cellule)
+
+    def astar(self, depart, arrivee):
+        debut = self.vers_cellule(depart)
+        but = self.vers_cellule(arrivee)
+        voisins = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    if (dx, dy, dz) != (0, 0, 0):
+                        voisins.append((dx, dy, dz))
+        a_explorer = [(math.dist(debut, but), 0, debut)]
+        cout = {debut: 0}
+        parent = {}
+        while len(a_explorer) > 0:
+            f, g, courant = heapq.heappop(a_explorer)
+            if courant == but:
+                break
+            if g > cout[courant]:
+                continue
+            for dx, dy, dz in voisins:
+                voisin = (courant[0] + dx, courant[1] + dy, courant[2] + dz)
+                if self.env.verifier_collision(voisin, 0.5):
+                    continue
+                nouveau_cout = g + math.dist(courant, voisin)
+                if voisin not in cout or nouveau_cout < cout[voisin]:
+                    cout[voisin] = nouveau_cout
+                    parent[voisin] = courant
+                    f = nouveau_cout + math.dist(voisin, but)
+                    heapq.heappush(a_explorer, (f, nouveau_cout, voisin))
+        if but not in cout:
+            return []
+        chemin = [but]
+        while chemin[-1] != debut:
+            chemin.append(parent[chemin[-1]])
+        chemin.reverse()
+        chemin[-1] = arrivee
+        return chemin
+
+    def pas_vers(self, cible):
+        p = self.robot.position
+        d = math.dist(p, cible)
+        longueur = min(self.robot.vitesse * DT, d)
+        dx = (cible[0] - p[0]) / d * longueur
+        dy = (cible[1] - p[1]) / d * longueur
+        dz = (cible[2] - p[2]) / d * longueur
+        return (dx, dy, dz)
+
+    def eviter_obstacle(self, pas, cible):
+        x, y, z = self.robot.position
+        longueur = math.dist((0, 0, 0), pas)
+        candidats = [(0, 0, longueur), (0, 0, -longueur)]
+        for angle in (30, -30, 60, -60, 90, -90, 120, -120, 150, -150):
+            a = math.radians(angle)
+            dx = pas[0] * math.cos(a) - pas[1] * math.sin(a)
+            dy = pas[0] * math.sin(a) + pas[1] * math.cos(a)
+            candidats.append((dx, dy, pas[2]))
+        meilleur = None
+        meilleure_distance = 100000
+        for c in candidats:
+            nouvelle = (x + c[0], y + c[1], z + c[2])
+            if self.env.verifier_collision(nouvelle):
+                continue
+            d = math.dist(nouvelle, cible)
+            if d < meilleure_distance:
+                meilleure_distance = d
+                meilleur = c
+        return meilleur
+
+    def executer_deplacement(self):
+        if self.robot.urgence:
+            self.etat = "urgence"
+        if self.etat != "en_cours":
+            return self.etat
+        cible = self.chemin[self.indice]
+        if math.dist(self.robot.position, cible) <= 0.2:
+            if self.indice == len(self.chemin) - 1:
+                self.etat = "arrivé"
+                return self.etat
+            self.indice = self.indice + 1
+            cible = self.chemin[self.indice]
+        self.nb_pas = self.nb_pas + 1
+        if self.nb_pas > 3000:
+            self.etat = "bloqué"
+            return self.etat
+        pas = self.pas_vers(cible)
+        p = self.robot.position
+        suivante = (p[0] + pas[0], p[1] + pas[1], p[2] + pas[2])
+        if self.env.verifier_collision(suivante):
+            pas = self.eviter_obstacle(pas, cible)
+            if pas is None:
+                self.etat = "bloqué"
+                return self.etat
+        self.robot.deplacer(pas[0], pas[1], pas[2])
+        if pas[0] != 0 or pas[1] != 0:
+            self.robot.direction = math.degrees(math.atan2(pas[1], pas[0]))
+        self.historique.enregistrer_position(self.robot.position)
+        return self.etat
+
+
+class Interface:
+    def __init__(self, fenetre):
+        self.fenetre = fenetre
+        fenetre.title("Simulation d'un robot en 3D")
+        self.env = Environnement()
+        self.robot = Robot(self.env)
+        self.historique = Historique()
+        self.historique.enregistrer_position(self.robot.position)
+        self.controleur = ControleurRobot(self.robot, self.env, self.historique)
+        self.tache = None
+        self.largeur_canvas = 800
+        self.hauteur_canvas = max(300, min(520, fenetre.winfo_screenheight() - 330))
+        self.creer_widgets()
+        self.env.ajouter_obstacle(20, 30, 30, 5)
+        self.env.ajouter_obstacle(60, 30, 20, 10)
+        self.env.ajouter_obstacle(10, 10, 15, 5)
+        self.env.ajouter_obstacle(11, 8, 5, 5)
+        self.controleur.definir_destination((10, 8, 5))
+        self.afficher()
+
+    def bouton(self, parent, texte, commande):
+        return tk.Button(parent, text=texte, command=commande, font=POLICE, pady=5)
+
+    def creer_champs(self, parent, titre, noms, valeurs, texte_bouton, commande):
+        cadre = tk.LabelFrame(parent, text=titre, font=POLICE)
+        cadre.pack(fill="x", pady=3)
+        variables = []
+        for i in range(len(noms)):
+            tk.Label(cadre, text=noms[i], font=POLICE).pack(side="left")
+            variable = tk.StringVar(value=valeurs[i])
+            tk.Entry(cadre, textvariable=variable, width=5, font=POLICE).pack(side="left", padx=3)
+            variables.append(variable)
+        self.bouton(cadre, texte_bouton, commande).pack(side="left", padx=4, pady=3)
+        return variables
+
+    def creer_widgets(self):
+        gauche = tk.Frame(self.fenetre)
+        gauche.pack(side="left", padx=6, pady=6)
+        droite = tk.Frame(self.fenetre)
+        droite.pack(side="left", fill="y", padx=6, pady=6)
+
+        self.label_etat = tk.Label(gauche, font=("Arial", 13, "bold"))
+        self.label_etat.pack(anchor="w")
+        self.label_position = tk.Label(gauche, font=("Courier", 12))
+        self.label_position.pack(anchor="w")
+        self.label_distance = tk.Label(gauche, font=("Courier", 12))
+        self.label_distance.pack(anchor="w")
+        self.label_obstacles = tk.Label(gauche, font=POLICE, fg="red")
+        self.label_obstacles.pack(anchor="w")
+        self.figure = Figure(figsize=(self.largeur_canvas / 100, self.hauteur_canvas / 100), dpi=100, facecolor="#101820")
+        self.ax = self.figure.add_subplot(111, projection="3d")
+        self.ax.view_init(elev=25, azim=-60)
+        self.canvas = FigureCanvasTkAgg(self.figure, master=gauche)
+        self.canvas.get_tk_widget().pack()
+        tk.Label(gauche, text="Historique des positions", font=POLICE).pack(anchor="w")
+        self.liste_historique = tk.Listbox(gauche, height=5, font=("Courier", 10))
+        self.liste_historique.pack(fill="x")
+
+        self.champs_depart = self.creer_champs(droite, "Position initiale", "XYZ", ("0", "0", "0"),
+                                               "Initialiser", self.initialiser)
+        self.champs_destination = self.creer_champs(droite, "Destination", "XYZ", ("10", "8", "5"),
+                                                    "Définir", self.definir_destination)
+
+        cadre = tk.LabelFrame(droite, text="Déplacement manuel", font=POLICE)
+        cadre.pack(fill="x", pady=3)
+        self.bouton(cadre, "Avancer", self.avancer).grid(row=0, column=0, sticky="ew", padx=2, pady=2)
+        self.bouton(cadre, "Monter", self.monter).grid(row=0, column=1, sticky="ew", padx=2, pady=2)
+        self.bouton(cadre, "Tourner à gauche", self.tourner_gauche).grid(row=0, column=2, sticky="ew", padx=2, pady=2)
+        self.bouton(cadre, "Reculer", self.reculer).grid(row=1, column=0, sticky="ew", padx=2, pady=2)
+        self.bouton(cadre, "Descendre", self.descendre).grid(row=1, column=1, sticky="ew", padx=2, pady=2)
+        self.bouton(cadre, "Tourner à droite", self.tourner_droite).grid(row=1, column=2, sticky="ew", padx=2, pady=2)
+
+        cadre = tk.LabelFrame(droite, text="Déplacement automatique", font=POLICE)
+        cadre.pack(fill="x", pady=3)
+        self.mode = tk.StringVar(value="simple")
+        tk.Radiobutton(cadre, text="Évitement simple", variable=self.mode, value="simple", font=POLICE).grid(row=0, column=0)
+        tk.Radiobutton(cadre, text="Algorithme A*", variable=self.mode, value="astar", font=POLICE).grid(row=0, column=1)
+        self.bouton(cadre, "Aller à la destination", self.lancer).grid(row=1, column=0, columnspan=2, sticky="ew", padx=2, pady=2)
+        bouton_urgence = self.bouton(cadre, "ARRÊT D'URGENCE", self.urgence)
+        bouton_urgence.config(bg="red", fg="white")
+        bouton_urgence.grid(row=2, column=0, sticky="ew", padx=2, pady=2)
+        self.bouton(cadre, "Réinitialiser", self.reinitialiser).grid(row=2, column=1, sticky="ew", padx=2, pady=2)
+        cadre.columnconfigure(0, weight=1)
+        cadre.columnconfigure(1, weight=1)
+
+        self.champs_dimensions = self.creer_champs(droite, "Dimensions de l'environnement", "XYZ",
+                                                   ("20", "20", "10"), "Appliquer", self.changer_dimensions)
+        self.champs_obstacle = self.creer_champs(droite, "Nouvel obstacle (centre X Y Z, rayon R)", "XYZR",
+                                                 ("5", "5", "3", "1.5"), "Ajouter", self.ajouter_obstacle)
+        self.liste_obstacles = tk.Listbox(droite, height=3, exportselection=False, font=("Courier", 10))
+        self.liste_obstacles.pack(fill="x")
+        self.bouton(droite, "Supprimer l'obstacle choisi", self.supprimer_obstacle).pack(fill="x", pady=3)
+
+    def lire(self, variables):
+        valeurs = []
+        for variable in variables:
+            texte = variable.get().replace(",", ".")
+            try:
+                valeurs.append(float(texte))
+            except ValueError:
+                messagebox.showerror("Erreur", "Valeurs numériques invalides.")
+                return None
+        return valeurs
+
+    def arreter_tache(self):
+        if self.tache is not None:
+            self.fenetre.after_cancel(self.tache)
+            self.tache = None
+
+    def initialiser(self):
+        valeurs = self.lire(self.champs_depart)
+        if valeurs is None:
+            return
+        position = (valeurs[0], valeurs[1], valeurs[2])
+        if self.env.verifier_collision(position):
+            messagebox.showerror("Erreur", "Position hors limites ou dans un obstacle.")
+            return
+        self.arreter_tache()
+        self.robot.position = position
+        self.robot.position_initiale = position
+        self.robot.urgence = False
+        self.controleur.etat = "arrêt"
+        self.historique.effacer(position)
+        self.afficher()
+
+    def definir_destination(self):
+        valeurs = self.lire(self.champs_destination)
+        if valeurs is None:
+            return
+        destination = (valeurs[0], valeurs[1], valeurs[2])
+        if not self.controleur.definir_destination(destination):
+            messagebox.showerror("Erreur", "Destination hors limites ou dans un obstacle.")
+        self.afficher()
+
+    def preparer_manuel(self):
+        self.arreter_tache()
+        self.controleur.etat = "arrêt"
+
+    def avancer(self):
+        self.preparer_manuel()
+        if self.robot.avancer(PAS_MANUEL):
+            self.historique.enregistrer_position(self.robot.position)
+        self.afficher()
+
+    def reculer(self):
+        self.preparer_manuel()
+        if self.robot.reculer(PAS_MANUEL):
+            self.historique.enregistrer_position(self.robot.position)
+        self.afficher()
+
+    def monter(self):
+        self.preparer_manuel()
+        if self.robot.monter(PAS_MANUEL):
+            self.historique.enregistrer_position(self.robot.position)
+        self.afficher()
+
+    def descendre(self):
+        self.preparer_manuel()
+        if self.robot.descendre(PAS_MANUEL):
+            self.historique.enregistrer_position(self.robot.position)
+        self.afficher()
+
+    def tourner_gauche(self):
+        self.preparer_manuel()
+        self.robot.tourner(ANGLE_MANUEL)
+        self.afficher()
+
+    def tourner_droite(self):
+        self.preparer_manuel()
+        self.robot.tourner(-ANGLE_MANUEL)
+        self.afficher()
+
+    def lancer(self):
+        if self.controleur.destination is None or self.robot.urgence:
+            return
+        self.arreter_tache()
+        self.controleur.mode = self.mode.get()
+        self.controleur.lancer()
+        self.avancer_simulation()
+
+    def avancer_simulation(self):
+        self.tache = None
+        etat = self.controleur.executer_deplacement()
+        self.afficher()
+        if etat == "en_cours":
+            self.tache = self.fenetre.after(int(DT * 1000), self.avancer_simulation)
+
+    def urgence(self):
+        self.arreter_tache()
+        self.robot.arreter()
+        self.controleur.etat = "urgence"
+        self.afficher()
+
+    def reinitialiser(self):
+        self.arreter_tache()
+        self.robot.reinitialiser()
+        self.controleur.etat = "arrêt"
+        self.controleur.obstacles_detectes = []
+        self.historique.effacer(self.robot.position)
+        self.afficher()
+
+    def changer_dimensions(self):
+        valeurs = self.lire(self.champs_dimensions)
+        if valeurs is None:
+            return
+        if min(valeurs) < 5 or max(valeurs) > 60:
+            messagebox.showerror("Erreur", "Chaque dimension doit être comprise entre 5 et 60.")
+            return
+        self.arreter_tache()
+        self.controleur.etat = "arrêt"
+        self.env.dimensions = (valeurs[0], valeurs[1], valeurs[2])
+        restants = []
+        for o in self.env.obstacles:
+            if self.env.est_dans_limites((o.x, o.y, o.z)):
+                restants.append(o)
+        self.env.obstacles = restants
+        self.controleur.obstacles_detectes = []
+        if not self.env.est_dans_limites(self.robot.position) or not self.env.est_dans_limites(self.robot.position_initiale):
+            self.robot.position = (0, 0, 0)
+            self.robot.position_initiale = (0, 0, 0)
+            self.historique.effacer((0, 0, 0))
+        destination = self.controleur.destination
+        if destination is not None and not self.env.est_dans_limites(destination):
+            self.controleur.destination = None
+        self.afficher()
+
+    def ajouter_obstacle(self):
+        valeurs = self.lire(self.champs_obstacle)
+        if valeurs is None or valeurs[3] <= 0:
+            return
+        self.env.ajouter_obstacle(valeurs[0], valeurs[1], valeurs[2], valeurs[3])
+        self.afficher()
+
+    def supprimer_obstacle(self):
+        selection = self.liste_obstacles.curselection()
+        if len(selection) > 0:
+            obstacle = self.env.obstacles[selection[0]]
+            self.env.supprimer_obstacle(obstacle.identifiant)
+            self.afficher()
+
+    def afficher(self):
+        x, y, z = self.robot.position
+        etat = self.controleur.etat
+        if self.robot.urgence:
+            etat = "URGENCE"
+        self.label_etat.config(text="État : " + etat)
+        self.label_position.config(text="X = %.2f   Y = %.2f   Z = %.2f   cap = %.0f" % (x, y, z, self.robot.direction))
+        self.label_distance.config(text="Distance parcourue : %.2f" % self.historique.calculer_distance())
+        texte = ""
+        for o in self.controleur.obstacles_detectes:
+            texte = texte + "#" + str(o.identifiant) + " "
+        if texte != "":
+            texte = "Obstacles détectés sur le trajet : " + texte
+        self.label_obstacles.config(text=texte)
+        self.liste_obstacles.delete(0, "end")
+        for o in self.env.obstacles:
+            self.liste_obstacles.insert("end", "#%d  (%g, %g, %g)  rayon %g" % (o.identifiant, o.x, o.y, o.z, o.rayon))
+        self.liste_historique.delete(0, "end")
+        for ligne in self.historique.afficher_parcours():
+            self.liste_historique.insert("end", ligne)
+        self.liste_historique.see("end")
+        self.dessiner()
+
+    def sphere(self, o, couleur):
+        u = np.linspace(0, 2 * np.pi, 16)
+        v = np.linspace(0, np.pi, 10)
+        xs = o.x + o.rayon * np.outer(np.cos(u), np.sin(v))
+        ys = o.y + o.rayon * np.outer(np.sin(u), np.sin(v))
+        zs = o.z + o.rayon * np.outer(np.ones_like(u), np.cos(v))
+        self.ax.plot_surface(xs, ys, zs, color=couleur, alpha=0.7, linewidth=0)
+        self.ax.text(o.x, o.y, o.z, str(o.identifiant), color="white", ha="center", va="center")
+
+    def dessiner(self):
+        ax = self.ax
+        x, y, z = self.robot.position
+        L, W, H = self.env.dimensions
+
+        # on garde l'angle de vue choisi avec la souris
+        elevation, azimut = ax.elev, ax.azim
+        ax.clear()
+        ax.view_init(elev=elevation, azim=azimut)
+
+        # boîte de l'environnement
+        ax.set_facecolor("#101820")
+        ax.set_xlim(0, L)
+        ax.set_ylim(0, W)
+        ax.set_zlim(0, H)
+        ax.set_box_aspect((L, W, H))
+        ax.set_xlabel("X", color="white")
+        ax.set_ylabel("Y", color="white")
+        ax.set_zlabel("Z", color="white")
+        ax.tick_params(colors="white", labelsize=8)
+        for axe in (ax.xaxis, ax.yaxis, ax.zaxis):
+            axe.set_pane_color((0.10, 0.14, 0.20, 1.0))
+
+        # obstacles (sphères réelles, rouges si détectés sur le trajet)
+        for o in self.env.obstacles:
+            couleur = "#a3b6d6"
+            if o in self.controleur.obstacles_detectes:
+                couleur = "#c03a3a"
+            self.sphere(o, couleur)
+
+        # chemin restant (jaune pointillé)
+        if self.controleur.etat == "en_cours":
+            points = [(x, y, z)] + list(self.controleur.chemin[self.controleur.indice:])
+            ax.plot([p[0] for p in points], [p[1] for p in points], [p[2] for p in points],
+                    color="#e0b84a", linestyle="--")
+
+        # trajet déjà parcouru (bleu)
+        if len(self.historique.positions) >= 2:
+            pos = self.historique.positions
+            ax.plot([p[0] for p in pos], [p[1] for p in pos], [p[2] for p in pos],
+                    color="#35d0ff", linewidth=2)
+
+        # destination (vert)
+        if self.controleur.destination is not None:
+            d = self.controleur.destination
+            ax.scatter([d[0]], [d[1]], [d[2]], s=90, color="#6bff95", marker="*")
+
+        # robot : trait vers le sol, point, flèche de cap
+        ax.plot([x, x], [y, y], [z, 0], color="#8a6a2a", linestyle=":")
+        couleur = "red" if self.robot.urgence else "orange"
+        ax.scatter([x], [y], [z], s=70, color=couleur, edgecolors="white")
+        angle = math.radians(self.robot.direction)
+        ax.quiver(x, y, z, math.cos(angle), math.sin(angle), 0, length=1.5, color="white")
+
+        self.canvas.draw_idle()
+
+
+fenetre = tk.Tk()
+Interface(fenetre)
+fenetre.mainloop()
